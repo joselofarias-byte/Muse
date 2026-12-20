@@ -109,7 +109,7 @@ class OpenAIProviderResponsesReasoningTest {
     }
 
     @Test
-    fun `responses omits temperature for GPT-6.2 Sol without disabling tools or reasoning`() = runBlocking {
+    fun `responses omits temperature for GPT six two Sol without disabling tools or reasoning`() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val bodies = CopyOnWriteArrayList<String>()
         server.createContext("/v1/responses") { exchange ->
