@@ -3,6 +3,7 @@ package io.zer0.ai.openai
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.zer0.ai.core.ChatRequest
+import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
@@ -12,6 +13,7 @@ import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -150,6 +152,46 @@ class OpenAIProviderResponsesReasoningTest {
             assertEquals("\"low\"", sol["reasoning"]?.jsonObject?.get("effort")?.toString())
             assertTrue(sol["tools"]?.toString()?.contains("web_search_preview") == true)
             assertEquals(0.7, control["temperature"]?.toString()?.toDouble() ?: Double.NaN, 0.0001)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `stream fallback reports both HTTP statuses without copying server bodies`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val calls = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/responses") { exchange ->
+            calls += exchange.requestURI.path
+            respond(exchange, 404, """{"detail":"first-private-fixture"}""")
+        }
+        server.createContext("/v1/chat/completions") { exchange ->
+            calls += exchange.requestURI.path
+            respond(exchange, 400, """{"error":{"message":"second-private-fixture"}}""")
+        }
+        server.start()
+        try {
+            val provider = OpenAIProvider(
+                ProviderConfig(
+                    id = "fallback-diagnostic-test",
+                    displayName = "Fallback diagnostic test",
+                    type = ProviderType.OPENAI,
+                    baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                    apiKey = "fake-test-key",
+                    specific = ProviderSpecificConfig.OpenAI(useResponseApi = true),
+                ),
+            )
+            val events = provider.streamChat(
+                ChatRequest(
+                    messages = listOf(UIMessage(role = MessageRole.USER, content = "hello")),
+                    model = Model(id = "gpt-4.1", providerId = "fallback-diagnostic-test"),
+                ),
+            ).toList()
+            assertEquals(listOf("/v1/responses", "/v1/chat/completions"), calls)
+            assertEquals(
+                "POST Responses: HTTP 404; POST Chat Completions: HTTP 400",
+                events.filterIsInstance<ChatStreamEvent.Error>().single().message,
+            )
         } finally {
             server.stop(0)
         }

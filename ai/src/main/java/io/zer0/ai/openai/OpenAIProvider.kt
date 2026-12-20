@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -340,13 +341,29 @@ class OpenAIProvider(
                     responsesEndpointUnsupported = true
                     Logger.w("OpenAIProvider", "Responses 端点不可用，自动回退 Chat Completions 重放一次")
                     emit(endpointFallbackNotice)
-                    emitAll(streamChatCompletions(request.copy(singleAttempt = true)))
+                    emitAll(
+                        streamChatCompletions(request.copy(singleAttempt = true)).map { retry ->
+                            if (retry is ChatStreamEvent.Error) {
+                                retry.copy(message = fallbackFailureDiagnostic(event, retry))
+                            } else {
+                                retry
+                            }
+                        },
+                    )
                 } else {
                     emit(event)
                 }
             }
         }
         return streamChatCompletions(request)
+    }
+
+    // Use fixed protocol labels and numeric statuses, never URLs, headers or response bodies.
+    private fun fallbackFailureDiagnostic(first: ChatStreamEvent.Error, retry: ChatStreamEvent.Error): String {
+        fun status(event: ChatStreamEvent.Error): String =
+            (event.throwable as? OpenAIHttpException)?.code?.let { "HTTP $it" } ?: "HTTP status unavailable"
+
+        return "POST Responses: ${status(first)}; POST Chat Completions: ${status(retry)}"
     }
 
     /** 端点缺失判定：只认确定性信号，账号/限流问题不换协议。 */
